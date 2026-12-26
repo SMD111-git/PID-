@@ -1,45 +1,39 @@
-#!/usr/bin/env python3
-"""
-Car-4 simple PID dashboard
-Raspberry Pi 3B+ + TB6612FNG, direct GPIO motor control.
+    data = request.get_json(silent=True) or {}
+    with lock:
+        if "base_pwm" in data:
+            state["base_pwm"] = max(10, min(MAX_PWM, float(data["base_pwm"])))
+        if "pid_enabled" in data:
+            state["pid_enabled"] = bool(data["pid_enabled"])
+        for key in ("kp", "ki", "kd"):
+            if key in data:
+                state[key] = max(0.0, min(10.0, float(data[key])))
+        state["mode"] = "forward PID" if state["running"] and state["pid_enabled"] else ("forward open-loop" if state["running"] else "stopped")
+    return jsonify(ok=True)
 
-Motor pins (BCM):
- Left:  PWMA=6, AIN1=4, AIN2=5, STBY=24
- Right: PWMB=16, BIN1=20, BIN2=21, STBY=26
+@app.route("/api/reset", methods=["POST"])
+def api_reset():
+    global left_total, right_total, integral, previous_error, previous_left, previous_right
+    with lock:
+        left_total = right_total = 0
+        integral = previous_error = 0.0
+        previous_left = previous_right = 0
+        state["left_ticks"] = state["right_ticks"] = 0
+        state["left_rate"] = state["right_rate"] = 0.0
+        state["error"] = state["correction"] = 0.0
+    return jsonify(ok=True)
 
-Encoder inputs are ASSUMED to be BCM GPIO17 (left) and GPIO27 (right).
-Verify the physical wiring before enabling encoder PID. If ticks remain zero,
-the PID cannot balance wheel speeds; use dashboard in monitor mode only.
-"""
-import atexit
-import signal
-import threading
-import time
-from flask import Flask, jsonify, render_template_string, request
+def shutdown(*_args):
+    stop_event.set()
+    stop_motors()
 
-app = Flask(__name__)
+app.config["START_TIME"] = time.time()
+setup_gpio()
+atexit.register(shutdown)
+signal.signal(signal.SIGTERM, shutdown)
+signal.signal(signal.SIGINT, shutdown)
 
-# ---------- GPIO configuration ----------
-LEFT_PWM_PIN = 6
-LEFT_IN1_PIN = 4
-LEFT_IN2_PIN = 5
-LEFT_STBY_PIN = 24
+if __name__ == "__main__":
+    print("Car-4 PID dashboard: open http://<PI-IP>:5000")
+    print("Motors remain stopped until Start is clicked.")
+    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
 
-RIGHT_PWM_PIN = 16
-RIGHT_IN1_PIN = 20
-RIGHT_IN2_PIN = 21
-RIGHT_STBY_PIN = 26
-
-LEFT_ENCODER_PIN = 17
-RIGHT_ENCODER_PIN = 27
-
-PWM_FREQUENCY = 1000
-CONTROL_PERIOD = 0.10
-MAX_PWM = 70          # conservative cap, percent
-DEFAULT_BASE_PWM = 25
-KP = 0.8
-KI = 0.0
-KD = 0.0
-MAX_CORRECTION = 15
-
-# Set to False until encoder wiring is verified and tick counts change.
